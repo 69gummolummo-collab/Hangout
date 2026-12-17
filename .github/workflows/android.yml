@@ -71,6 +71,16 @@ jobs:
         working-directory: ${{ steps.find.outputs.dir }}
         run: npx capacitor-assets generate --android --iconBackgroundColor '#f6e7d4' --iconBackgroundColorDark '#2a2118'
 
+      - name: Fix icon background (safety net)
+        working-directory: ${{ steps.find.outputs.dir }}
+        run: |
+          r=android/app/src/main/res
+          if ! ls $r/mipmap-*/ic_launcher_background.png >/dev/null 2>&1; then
+            echo "No background image generated, using a color instead"
+            sed -i 's#@mipmap/ic_launcher_background#@color/ic_launcher_background#' $r/mipmap-anydpi-v26/*.xml
+            printf '<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <color name="ic_launcher_background">#F6E7D4</color>\n</resources>\n' > $r/values/ic_launcher_background.xml
+          fi
+
       - name: Sync web files
         working-directory: ${{ steps.find.outputs.dir }}
         run: npx cap sync android
