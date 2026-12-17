@@ -1,0 +1,105 @@
+name: Build APK
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # If the project was uploaded as a zip, extract it first.
+      - name: Unzip project if needed
+        run: |
+          if [ ! -f package.json ]; then
+            z=$(find . -iname '*.zip' -not -path './.git/*' | head -n1)
+            if [ -n "$z" ]; then
+              echo "Extracting $z"
+              unzip -o -q "$z" -d _extracted
+              p=$(find _extracted -name package.json -not -path '*/node_modules/*' | head -n1)
+              cp -r "$(dirname "$p")"/. .
+            fi
+          fi
+          ls -la
+
+      # Finds the folder that contains package.json (handles uploads into a subfolder).
+      - name: Locate project
+        id: find
+        run: |
+          f=$(find . -name package.json -not -path '*/node_modules/*' -not -path './.git/*' | head -n1)
+          if [ -z "$f" ]; then
+            echo "No package.json found. Files present:"
+            find . -not -path './.git/*' | head -50
+            exit 1
+          fi
+          d=$(dirname "$f")
+          echo "Project dir: $d"
+          echo "dir=$d" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      # GitHub runners already include the Android SDK. Capacitor 6 uses compileSdk 34.
+      - name: Install Android platform
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-34" "build-tools;34.0.0" || true
+
+      - name: Install packages
+        working-directory: ${{ steps.find.outputs.dir }}
+        run: npm install
+
+      # Capacitor creates the Android project (with its own Gradle wrapper) here.
+      - name: Create Android project
+        working-directory: ${{ steps.find.outputs.dir }}
+        run: npx cap add android
+
+      - name: Add permissions
+        working-directory: ${{ steps.find.outputs.dir }}
+        run: |
+          sed -i 's#<uses-permission android:name="android.permission.INTERNET" />#<uses-permission android:name="android.permission.INTERNET" />\n    <uses-permission android:name="android.permission.RECORD_AUDIO" />\n    <uses-permission android:name="android.permission.VIBRATE" />\n    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />\n    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />#' android/app/src/main/AndroidManifest.xml
+
+      - name: Make icons
+        working-directory: ${{ steps.find.outputs.dir }}
+        run: npx capacitor-assets generate --android --iconBackgroundColor '#f6e7d4' --iconBackgroundColorDark '#2a2118'
+
+      - name: Sync web files
+        working-directory: ${{ steps.find.outputs.dir }}
+        run: npx cap sync android
+
+      - name: Build
+        shell: bash
+        working-directory: ${{ steps.find.outputs.dir }}/android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --console=plain 2>&1 | tee build.log
+
+      - name: Show errors
+        if: failure()
+        working-directory: ${{ steps.find.outputs.dir }}/android
+        run: |
+          echo "===== ERRORS ====="
+          grep -E '^(e: |error: )' build.log | head -40 || true
+          echo "===== GRADLE SUMMARY ====="
+          grep -A12 'What went wrong' build.log | head -40 || true
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: The-Hangout-debug-apk
+          path: ${{ steps.find.outputs.dir }}/android/app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Upload build reports (on failure)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-reports
+          path: ${{ steps.find.outputs.dir }}/android/app/build/reports
